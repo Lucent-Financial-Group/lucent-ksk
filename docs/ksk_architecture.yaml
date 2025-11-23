@@ -1,0 +1,106 @@
+name: aurora-ksk
+version: 1.0.0-draft
+purpose: >
+  Local-first safety kernel that gates AI autonomy through priced, revocable budgets,
+  multi-party consent, and signed receipts with optional blockchain anchoring.
+tenets:
+  - safety_makes_speed: budgets, proofs, and repair are first-class.
+  - red_lines: [no_minors, no_coercion, no_doxxing, no_weapons_control]
+  - local_first: run node locally; remote only by explicit opt-in.
+  - repair_first: disputes route to repair before penalties.
+capability_surfaces:
+  observe.k1: read-only; safe actions (fetch/simulate/draft); no human approvals required.
+  influence.k2: low-risk writes (edit docs, open tickets, send drafts); budget required; no N-of-M.
+  actuate.k3: high-risk writes (merge/deploy, transfer funds, destructive ops); budget + N-of-M approvals required.
+data_contracts:
+  policy_schema: schemas/ksk_policy_schema_v1.json
+  budget: spec/budget_fields (scope, limits, expiry, revokers, n_of_m, duty_flags)
+  receipt: spec/receipt_fields (hashes of inputs/actions/outputs, attestations, optional anchor)
+  health_probe: schemas/node_health_probe_schema_v1.json
+apis:
+  transport: https over mTLS; all control-plane messages Ed25519 signed.
+  endpoints:
+    - POST /authorize: mint budget token; human-approved; returns Budget.
+    - POST /execute: run task under budget; returns Receipt.
+    - POST /revoke/{budget_id}: revoke budget immediately.
+    - POST /heartbeat: node health probe ingestion.
+    - POST /dispute: file dispute with receipt_id and evidence pointer.
+    - POST /verdict: arbiter files verdict and payment routes.
+  openapi: openapi/ksk_openapi_v1.yaml
+configuration:
+  storage:
+    receipts: local append-only log; optional anchor batches to bitcoin op_return_merkle.
+    budgets: secure store with revocation index; cache revocation list in memory.
+    telemetry: health probes retained 30 days (Window) else aggregates (Porch/Beacon).
+  keys:
+    control_plane: Ed25519 keys for principal_pub, agent_pub, node_pub.
+    spend: secp256k1 for btc_spend_pub (PSBT/Taproot).
+    rotation: support key rotation with grace period and revocation list.
+  consent_ui:
+    display: scope, limits, expiry, revokers, logs_on/off, revoke instructions, N-of-M meter.
+    revoke: one-tap revoke invalidates budget_id network-wide.
+  budgets:
+    encoding: CBOR + Ed25519 signatures.
+    right_to_refuse: refuse any request violating duty_flags even if budgeted.
+  visibility_lanes:
+    default: Porch
+    options: [Mirror, Window, Porch, Beacon]
+    retention_window_days: 30
+  state_machine:
+    traffic_light: green -> yellow (heightened review) -> red (halt actuate.k3 on red-line attempts)
+    triggers:
+      - 3+ failures for same action in 10m -> yellow for surface
+      - any red-line attempt -> red until human review signed
+integration_points:
+  wallets:
+    bitcoin: PSBT/Taproot for spend; hot wallet holds epoch budget; cold storage for reserves.
+    escrow: pre-funded defense bond; claimant bond for disputes.
+  code_hosts:
+    github/gitlab: k3 merge actions require N-of-M; enforce via bot/CI gate; webhook receipts.
+  ticketing:
+    jira/helpdesk: task_ref linkage; receipts pushed back as comments.
+  logging/anchor:
+    log_pointer: s3:// or ipfs://; optional merkle anchoring to bitcoin per epoch.
+runtime_components:
+  - api_gateway: handles mTLS, auth, rate limits; forwards to control-service.
+  - control_service: authorizes budgets, executes tasks, emits receipts, enforces traffic-light.
+  - consent_service: renders human-readable approvals, collects signatures, handles revocations.
+  - ledger_service: stores receipts/budgets, batches anchors, maintains revocation index.
+  - telemetry_service: ingests health probes, computes aggregates, exposes /heartbeat.
+  - dispute_service: manages disputes, escrow routing, arbiter verdict ingestion.
+development_plan:
+  phase_1_mvp:
+    scope: /authorize, /execute, /revoke, /heartbeat; CLI for consent screens and signing budgets; signed receipts (no anchors).
+    tests: table-top drills, red-line denial tests, budget revocation propagation.
+  phase_2_anchor_dispute:
+    scope: add /dispute, /verdict; implement merkle anchor batching to bitcoin regtest.
+    tests: dispute lifecycle, escrow routing, anchor verification.
+  phase_3_prod_hardening:
+    scope: key rotation, HA storage, observability dashboards, chaos day (op_return spam on regtest).
+    tests: failover drills, latency SLO alerts, auditor replay of receipts.
+non_functional_requirements:
+  security: principle of least privilege; signed control-plane; defense bonds pre-funded; refuse red-lines.
+  availability: target 99.9% for control-plane; store receipts append-only; backup/restore tested.
+  privacy: no IPs in telemetry; Porch default; Window only on explicit consent; retention bounded.
+  performance: p95_latency_ms tracked via health probes; enforce cpu/gpu budgets per task where possible.
+ai_prompt_guidance:
+  - Always classify requested action into k1/k2/k3; deny if not budgeted or violates red-lines.
+  - For k3: require budget token + N-of-M signatures before executing; surface remaining signers.
+  - Emit Receipt with hashed inputs/actions/outputs; sign with agent and node keys; anchor when batch window closes.
+  - On failure: open repair issue, attach receipt, notify revokers; consider traffic-light escalation.
+  - On red-line attempt: deny, log, set state red, request human review before re-entry.
+dev_environment:
+  languages: open choice; suggest TypeScript/Node or Go for control-plane + CLI; Python ok for prototypes.
+  deps: libs for Ed25519, secp256k1/PSBT, CBOR; HTTP server with mTLS; blake3 hashing.
+  repos:
+    - control-plane: services + schemas + OpenAPI
+    - cli: consent UI + budget signing + revoke
+    - infra: IaC for local/dev/prod, anchoring jobs
+deployment_topology:
+  local_dev: docker-compose with control_service, ledger (sqlite/postgres), regtest bitcoind, mock consent UI.
+  staging: k8s or Nomad; postgres; s3-compatible storage; regtest/signet for anchors.
+  prod: k8s; HA postgres; cold/hot wallets split; anchor batches signed offline then submitted.
+observability:
+  metrics: request latency, auth failures, N-of-M attempts, revocations, red-line denials, anchor batch status.
+  logs: structured; redact secrets; link to receipt_id; configurable visibility lane.
+  alerts: traffic-light shifts, anchor failures, revocation propagation lag, dispute SLA breaches.
